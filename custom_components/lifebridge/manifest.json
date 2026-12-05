@@ -1,0 +1,20 @@
+{
+  "domain": "lifebridge",
+  "name": "Ownwire",
+  "codeowners": [
+    "@ownwire"
+  ],
+  "config_flow": true,
+  "dependencies": [
+    "recorder",
+    "mobile_app",
+    "webhook"
+  ],
+  "documentation": "https://github.com/ownwire/ownwire-homeassistant#readme",
+  "integration_type": "service",
+  "iot_class": "local_push",
+  "issue_tracker": "https://github.com/ownwire/ownwire-homeassistant/issues",
+  "requirements": [],
+  "single_config_entry": true,
+  "version": "0.10.0"
+}

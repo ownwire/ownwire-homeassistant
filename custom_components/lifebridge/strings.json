@@ -1,0 +1,69 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Ownwire",
+        "description": "Adds three things for the Ownwire iPhone app: hourly Health history in long-term statistics, notifications with buttons (the lifebridge.notify action), and live values from your entities in the app. There is nothing to configure: phones that use Ownwire are found automatically."
+      }
+    },
+    "abort": {
+      "single_instance_allowed": "Ownwire is already set up."
+    }
+  },
+  "services": {
+    "notify": {
+      "name": "Send a notification",
+      "description": "Sends a notification to an Ownwire iPhone. It waits in Home Assistant until the phone collects it.",
+      "fields": {
+        "message": {
+          "name": "Message",
+          "description": "The text of the notification."
+        },
+        "title": {
+          "name": "Title",
+          "description": "Optional title."
+        },
+        "device": {
+          "name": "iPhone",
+          "description": "Which iPhones to notify. Leave empty for every Ownwire iPhone. In YAML you can also give a name; a name shared by several iPhones is refused, so give each one its own name under Mobile App."
+        },
+        "tag": {
+          "name": "Tag",
+          "description": "Lowercase letters, numbers and underscores. A newer notification with the same tag replaces the older one."
+        },
+        "urgent": {
+          "name": "Urgent",
+          "description": "Allowed to break through Ownwire's quiet hours, if the person has permitted that in the app."
+        },
+        "valid_for": {
+          "name": "Valid for",
+          "description": "Seconds after which the notification and its actions expire. Default one day."
+        },
+        "actions": {
+          "name": "Actions",
+          "description": "Up to four buttons. Each has an id, a title, and optionally a Home Assistant action to perform when chosen."
+        }
+      }
+    },
+    "release_device": {
+      "name": "Release an iPhone's identity",
+      "description": "Administrators only. Forgets which registration and app installation an Ownwire device ID belongs to, so the next iPhone to register with it can claim it. Use it only when a genuine iPhone is refused, after removing registrations you don't recognise under Mobile App.",
+      "fields": {
+        "device_id": {
+          "name": "Device ID",
+          "description": "The Ownwire device ID named in the repair notice."
+        }
+      }
+    }
+  },
+  "issues": {
+    "identity_conflict": {
+      "title": "A registration tried to use {device}'s identity",
+      "description": "A Mobile App registration claimed the Ownwire device ID {device_id}, which belongs to another installation of the app, and was refused. If you don't recognise it, remove it under Settings > Devices & services > Mobile App; {device} reconnects from the Ownwire app. If {device} is the genuine iPhone and is still refused (for example it was set up with an older app), run the action lifebridge.release_device with device ID {device_id}, then reconnect it."
+    },
+    "app_outdated": {
+      "title": "Update Ownwire on {device}",
+      "description": "{device} is running an Ownwire app too old to confirm that its health history was imported, so it can't tell when an import fails. Its history is still accepted. Update Ownwire on that iPhone from the App Store; this notice clears by itself once it sends confirmed history."
+    }
+  }
+}

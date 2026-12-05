@@ -1,0 +1,212 @@
+{
+  "health.active_energy" : {
+    "kind" : "sum",
+    "name" : "Active Energy",
+    "unit" : "kcal"
+  },
+  "health.afib_burden" : {
+    "kind" : "mean",
+    "name" : "AFib History",
+    "unit" : "%"
+  },
+  "health.basal_energy" : {
+    "kind" : "sum",
+    "name" : "Resting Energy",
+    "unit" : "kcal"
+  },
+  "health.blood_glucose" : {
+    "kind" : "mean",
+    "name" : "Blood Glucose",
+    "unit" : "mg/dL"
+  },
+  "health.blood_pressure_diastolic" : {
+    "kind" : "mean",
+    "name" : "Blood Pressure (Diastolic)",
+    "unit" : "mmHg"
+  },
+  "health.blood_pressure_systolic" : {
+    "kind" : "mean",
+    "name" : "Blood Pressure (Systolic)",
+    "unit" : "mmHg"
+  },
+  "health.body_fat_percentage" : {
+    "kind" : "mean",
+    "name" : "Body Fat",
+    "unit" : "%"
+  },
+  "health.body_mass_index" : {
+    "kind" : "mean",
+    "name" : "Body Mass Index",
+    "unit" : "kg/m²"
+  },
+  "health.body_temperature" : {
+    "kind" : "mean",
+    "name" : "Body Temperature",
+    "unit" : "°C"
+  },
+  "health.cycling_distance" : {
+    "kind" : "sum",
+    "name" : "Cycling Distance",
+    "unit" : "km"
+  },
+  "health.dietary_carbohydrates" : {
+    "kind" : "sum",
+    "name" : "Carbohydrates",
+    "unit" : "g"
+  },
+  "health.dietary_energy" : {
+    "kind" : "sum",
+    "name" : "Dietary Energy",
+    "unit" : "kcal"
+  },
+  "health.dietary_fat" : {
+    "kind" : "sum",
+    "name" : "Fat",
+    "unit" : "g"
+  },
+  "health.dietary_protein" : {
+    "kind" : "sum",
+    "name" : "Protein",
+    "unit" : "g"
+  },
+  "health.environmental_sound" : {
+    "kind" : "mean",
+    "name" : "Environmental Sound Level",
+    "unit" : "dB"
+  },
+  "health.exercise_minutes" : {
+    "kind" : "sum",
+    "name" : "Exercise Minutes",
+    "unit" : "min"
+  },
+  "health.flights_climbed" : {
+    "kind" : "sum",
+    "name" : "Flights Climbed",
+    "unit" : "floors"
+  },
+  "health.headphone_sound" : {
+    "kind" : "mean",
+    "name" : "Headphone Audio Level",
+    "unit" : "dB"
+  },
+  "health.heart_rate" : {
+    "kind" : "mean",
+    "name" : "Heart Rate",
+    "unit" : "bpm"
+  },
+  "health.heart_rate_variability" : {
+    "kind" : "mean",
+    "name" : "Heart Rate Variability",
+    "unit" : "ms"
+  },
+  "health.hydration" : {
+    "kind" : "sum",
+    "name" : "Water",
+    "unit" : "mL"
+  },
+  "health.mindful_minutes" : {
+    "kind" : "sum",
+    "name" : "Mindful Minutes",
+    "unit" : "min"
+  },
+  "health.oxygen_saturation" : {
+    "kind" : "mean",
+    "name" : "Blood Oxygen",
+    "unit" : "%"
+  },
+  "health.respiratory_rate" : {
+    "kind" : "mean",
+    "name" : "Respiratory Rate",
+    "unit" : "breaths/min"
+  },
+  "health.resting_heart_rate" : {
+    "kind" : "mean",
+    "name" : "Resting Heart Rate",
+    "unit" : "bpm"
+  },
+  "health.sleep_awake" : {
+    "kind" : "sum",
+    "name" : "Awake During Sleep",
+    "unit" : "h"
+  },
+  "health.sleep_core" : {
+    "kind" : "sum",
+    "name" : "Core Sleep",
+    "unit" : "h"
+  },
+  "health.sleep_deep" : {
+    "kind" : "sum",
+    "name" : "Deep Sleep",
+    "unit" : "h"
+  },
+  "health.sleep_duration" : {
+    "kind" : "sum",
+    "name" : "Sleep Duration",
+    "unit" : "h"
+  },
+  "health.sleep_rem" : {
+    "kind" : "sum",
+    "name" : "REM Sleep",
+    "unit" : "h"
+  },
+  "health.stand_minutes" : {
+    "kind" : "sum",
+    "name" : "Stand Minutes",
+    "unit" : "min"
+  },
+  "health.state_of_mind" : {
+    "kind" : "mean",
+    "name" : "Pleasantness",
+    "unit" : "%"
+  },
+  "health.steps" : {
+    "kind" : "sum",
+    "name" : "Steps",
+    "unit" : "steps"
+  },
+  "health.time_in_bed" : {
+    "kind" : "sum",
+    "name" : "Time in Bed",
+    "unit" : "h"
+  },
+  "health.time_in_daylight" : {
+    "kind" : "sum",
+    "name" : "Time in Daylight",
+    "unit" : "min"
+  },
+  "health.vo2_max" : {
+    "kind" : "mean",
+    "name" : "Cardio Fitness (VO₂ max)",
+    "unit" : "mL/kg/min"
+  },
+  "health.walking_heart_rate_average" : {
+    "kind" : "mean",
+    "name" : "Walking Heart Rate Average",
+    "unit" : "bpm"
+  },
+  "health.walking_running_distance" : {
+    "kind" : "sum",
+    "name" : "Walking + Running Distance",
+    "unit" : "km"
+  },
+  "health.walking_steadiness" : {
+    "kind" : "mean",
+    "name" : "Walking Steadiness",
+    "unit" : "%"
+  },
+  "health.weight" : {
+    "kind" : "mean",
+    "name" : "Weight",
+    "unit" : "kg"
+  },
+  "health.workout_minutes_today" : {
+    "kind" : "sum",
+    "name" : "Workout Minutes Today",
+    "unit" : "min"
+  },
+  "health.wrist_temperature" : {
+    "kind" : "mean",
+    "name" : "Sleeping Wrist Temperature",
+    "unit" : "°C"
+  }
+}

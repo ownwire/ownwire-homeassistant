@@ -1,0 +1,45 @@
+notify:
+  fields:
+    message:
+      required: true
+      example: The front door has been open for 5 minutes.
+      selector:
+        text:
+          multiline: true
+    title:
+      example: Front door
+      selector:
+        text:
+    device:
+      example: Sam's iPhone
+      selector:
+        device:
+          multiple: true
+          filter:
+            integration: mobile_app
+    tag:
+      example: front_door
+      selector:
+        text:
+    urgent:
+      selector:
+        boolean:
+    valid_for:
+      example: 3600
+      selector:
+        number:
+          min: 30
+          max: 604800
+          unit_of_measurement: seconds
+          mode: box
+    actions:
+      example: '[{"id": "lock", "title": "Lock it", "perform": {"action": "lock.lock", "target": {"entity_id": "lock.front_door"}}}]'
+      selector:
+        object:
+release_device:
+  fields:
+    device_id:
+      required: true
+      example: 3f2a91bc-0000-4000-8000-00000000000b
+      selector:
+        text:

@@ -1,0 +1,41 @@
+name: Validate
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 4 * * 1"   # weekly, to catch Home Assistant changes
+
+permissions:
+  contents: read
+
+jobs:
+  hassfest:
+    name: Home Assistant manifest (hassfest)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # hassfest and the HACS action deliberately follow their main branches:
+      # they must check against current Home Assistant and HACS rules. They
+      # run with read-only permissions and no secrets.
+      - uses: home-assistant/actions/hassfest@master
+
+  hacs:
+    name: HACS repository checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: hacs/action@main
+        with:
+          category: integration
+
+  tests:
+    name: Logic tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"   # what Home Assistant 2026.10 runs on
+      - run: pip install pytest==9.1.1
+      - run: pytest -q tests

@@ -92,3 +92,21 @@ def test_no_receipt_is_given_when_the_ledger_cannot_be_saved():
     results, _ = group(disk, recorder, [("batch-0001", payload(STEPS, rows([1])))])
     assert results[0] == (503, {"error": "storage_unavailable", "batch": "batch-0001"})
     assert recorder.totals(logic.statistic_id(DEVICE, STEPS)) == {}
+
+
+def test_checks_prepared_in_a_worker_thread_give_the_same_answers_as_checks_done_inline():
+    """0.10.1 works out digests and validation off the event loop; the answers must not change."""
+    bad = payload(STEPS, rows([1]))
+    bad["unit"] = "km"
+    items = [("batch-0001", payload(STEPS, rows([5, 6]))), ("batch-0002", bad),
+             ("batch-0003", payload(ENERGY, rows([1.5, 2.5])))]
+    inline, _ = group(Disk(), FakeRecorder(), items)
+
+    disk, recorder = Disk(), FakeRecorder()
+    book = ledger.HistoryLedger.from_dict(None, NOW)
+    importer = ModelImporter(recorder, NOW)
+    prepared = ledger.prepare(items, DEVICE, importer.parse, logic.InvalidPayload)
+    worker = asyncio.run(ledger.ingest_group(book, disk.saver("receipts", book.to_dict), importer, DEVICE, items,
+                                             NOW, logic.InvalidPayload, prepared))
+    assert worker == inline
+    assert [status for status, _ in worker] == [200, 422, 200]

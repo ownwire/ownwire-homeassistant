@@ -33,6 +33,7 @@ from homeassistant.exceptions import HomeAssistantError, ServiceValidationError,
 from homeassistant.helpers import config_validation as cv, device_registry as dr, issue_registry as ir
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.event import async_track_state_change_event, async_track_time_interval
+from homeassistant.helpers.service import async_register_admin_service
 from homeassistant.helpers.storage import Store
 
 from .channel_logic import (
@@ -57,7 +58,7 @@ from .channel_logic import (
 )
 from .faults import fault
 from .identity import CONFLICT, Bindings, ReplayGuard, admit
-from .ledger import GROUP_MAX, HistoryLedger, ingest, ingest_group
+from .ledger import GROUP_MAX, HistoryLedger, ingest, ingest_group, prepare
 from .logic import InvalidPayload
 from .const import (
     DOMAIN,
@@ -75,6 +76,8 @@ _LOGGER = logging.getLogger(__name__)
 PROTOCOL = 8  # 2: signed history and device binding; 3: history with receipts, durable replay memory; 5: sleep and workout history (0.7.0); 6: history in groups (0.8.0); 7: history groups signed up to six hours earlier, up to GROUP_MAX batches (0.9.0); 8: history for wrist temperature, daylight, sound, walking steadiness, AFib burden and State of Mind (0.10.0)
 MAX_BODY = 4 * 1024 * 1024  # a history group carries up to GROUP_MAX batches; the phone keeps each under 3.5 MB
 MAX_WAIT = 25
+_STOP_WAIT = 60  # seconds an unload waits for a history request in progress
+_DECODE_INLINE = 64 * 1024  # bodies this size or larger are decoded in a worker thread
 STORAGE_KEY = f"{DOMAIN}.inbox"
 BINDINGS_KEY = f"{DOMAIN}.devices"
 REPLAY_KEY = f"{DOMAIN}.replay"
@@ -122,6 +125,41 @@ def _json(payload: dict[str, Any], status: int = 200) -> web.Response:
     return web.json_response({"v": PROTOCOL, "now": time.time(), **payload}, status=status)
 
 
+def _registration(entry: ConfigEntry) -> str:
+    """Which registration a request comes from: its config entry *and* its webhook.
+
+    From Home Assistant 2026.12, an app that registers again with the same
+    device ID updates the existing Mobile App entry in place (same entry ID,
+    new webhook, possibly another user). Binding a device to the entry alone
+    would let any registration that copied the device ID inherit its
+    identity; with the webhook in the key, a takeover is a new registration
+    and must present the installation's proof (0.10.1).
+    """
+    return f"{entry.entry_id}/{channel_id(entry.data['webhook_id'])[:16]}"
+
+
+def _running(hass: HomeAssistant) -> ChannelManager:
+    """The loaded entry's channel; the actions exist even while the integration is not loaded."""
+    for entry in hass.config_entries.async_loaded_entries(DOMAIN):
+        if isinstance(getattr(entry, "runtime_data", None), ChannelManager):
+            return entry.runtime_data
+    raise ServiceValidationError("Ownwire is not loaded")
+
+
+@callback
+def async_setup_services(hass: HomeAssistant) -> None:
+    """``lifebridge.notify`` for automations; ``lifebridge.release_device`` for administrators only."""
+
+    async def notify(call: ServiceCall) -> None:
+        await _running(hass)._async_notify(call)
+
+    async def release(call: ServiceCall) -> None:
+        await _running(hass)._async_release(call)
+
+    hass.services.async_register(DOMAIN, SERVICE_NOTIFY, notify, schema=NOTIFY_SCHEMA)
+    async_register_admin_service(hass, DOMAIN, SERVICE_RELEASE, release, schema=RELEASE_SCHEMA)
+
+
 class ChannelManager:
     """Owns the inboxes and the per-phone webhooks."""
 
@@ -139,6 +177,8 @@ class ChannelManager:
         self.receipts = HistoryLedger()
         self._receipt_store: Store[dict[str, Any]] = Store(hass, 1, RECEIPTS_KEY)
         self._importing: set[str] = set()
+        self._idle = asyncio.Event()  # set while no history request is in progress
+        self._idle.set()
         self._issues: set[str] = set()
         # Set by the integration: validates and writes history (see __init__.py).
         self.importer: Any = None
@@ -181,8 +221,6 @@ class ChannelManager:
         self._unsubscribe.append(
             async_dispatcher_connect(self._hass, SIGNAL_CONFIG_ENTRY_CHANGED, self._entry_changed)
         )
-        self._hass.services.async_register(DOMAIN, SERVICE_NOTIFY, self._async_notify, schema=NOTIFY_SCHEMA)
-        self._hass.services.async_register(DOMAIN, SERVICE_RELEASE, self._async_release, schema=RELEASE_SCHEMA)
 
     async def async_stop(self) -> None:
         for unsubscribe in self._unsubscribe:
@@ -191,8 +229,14 @@ class ChannelManager:
         for channel in list(self._channels):
             webhook.async_unregister(self._hass, channel)
         self._channels.clear()
-        self._hass.services.async_remove(DOMAIN, SERVICE_NOTIFY)
-        self._hass.services.async_remove(DOMAIN, SERVICE_RELEASE)
+        # A history request already under way finishes and saves its receipts first, so
+        # a reload's new manager never loads a ledger this one is about to overwrite (0.10.1).
+        if self._importing:
+            try:
+                async with asyncio.timeout(_STOP_WAIT):
+                    await self._idle.wait()
+            except TimeoutError:
+                _LOGGER.warning("Stopped Ownwire while a history import was still running; the iPhone will send it again")
         await self._store.async_save(self._snapshot())
         await self._binding_store.async_save(self.bindings.to_dict())
         await self._replay_store.async_save(self._replay.to_dict())
@@ -220,12 +264,17 @@ class ChannelManager:
             and getattr(other, "created_at", created) < created
             for other in self._phones()
         )
+        registration = _registration(entry)
+        row = self.bindings.devices.get(device_id)
+        migrated = False
+        if row is not None and row["entry"] == entry.entry_id:
+            # Bound by 0.10.0 or earlier, to the entry alone: from now on to the entry and its webhook.
+            row["entry"] = registration
+            migrated = True
         refusal, changed = self.bindings.authorise(
-            device_id, entry.entry_id, proof,
-            alive=lambda entry_id: self._hass.config_entries.async_get_entry(entry_id) is not None,
-            older_rival=older_rival,
+            device_id, registration, proof, alive=self._alive, older_rival=older_rival,
         )
-        if changed:
+        if changed or migrated:
             self._binding_store.async_delay_save(self.bindings.to_dict, 1)
         issue = f"identity_conflict_{''.join(c for c in device_id if c.isalnum())[:32]}"
         if refusal:
@@ -284,8 +333,21 @@ class ChannelManager:
     def _snapshot(self) -> dict[str, Any]:
         return {device: inbox.to_dict() for device, inbox in self._inboxes.items()}
 
-    def _entry_for(self, device_id: str) -> ConfigEntry | None:
+    def _alive(self, registration: str) -> bool:
+        """Whether a bound registration still exists: its entry, with the same webhook (see ``_registration``)."""
+        entry_id, _, channel = registration.partition("/")
+        entry = self._hass.config_entries.async_get_entry(entry_id)
+        if entry is None:
+            return False
+        hook = entry.data.get("webhook_id")
+        return not channel or (isinstance(hook, str) and channel_id(hook)[:16] == channel)
+
+    def _bound_entry_id(self, device_id: str) -> str | None:
         bound = self.bindings.bound_entry(device_id)
+        return bound.partition("/")[0] if bound else None
+
+    def _entry_for(self, device_id: str) -> ConfigEntry | None:
+        bound = self._bound_entry_id(device_id)
         phones = [e for e in self._phones() if e.data.get("device_id") == device_id]
         return next((e for e in phones if e.entry_id == bound), phones[0] if phones else None)
 
@@ -388,7 +450,7 @@ class ChannelManager:
             # copy never sees it. One inbox per device ID, however many
             # registrations claim it.
             device_id = entry.data["device_id"]
-            if self.bindings.bound_entry(device_id) == entry.entry_id or device_id not in chosen:
+            if self._bound_entry_id(device_id) == entry.entry_id or device_id not in chosen:
                 chosen[device_id] = entry
         if not chosen:
             raise ServiceValidationError("No Ownwire iPhone is connected")
@@ -438,7 +500,8 @@ class ChannelManager:
             # reported once the signature itself has been checked.
             return _json({"error": problem}, 401)
         try:
-            data = json.loads(body)
+            # A history group may be 4 MB: decode it in a worker thread, not on the event loop.
+            data = json.loads(body) if len(body) < _DECODE_INLINE else await hass.async_add_executor_job(json.loads, body)
             if not isinstance(data, dict):
                 raise InvalidRequest("not_an_object")
             kind = data.get("type")
@@ -517,6 +580,7 @@ class ChannelManager:
         if key in self._importing:
             return _json({"error": "in_progress", "batch": batch}, 409)
         self._importing.add(key)
+        self._idle.clear()
         try:
             # Filed under the registration that signed the request, never a device it names.
             status, answer = await ingest(
@@ -528,6 +592,8 @@ class ChannelManager:
             return _json({"error": "import_failed", "batch": batch}, 500)
         finally:
             self._importing.discard(key)
+            if not self._importing:
+                self._idle.set()
         if status == 422:
             # The reason is logged and returned; the rows (health data) never are.
             _LOGGER.warning("Refused an Ownwire history batch from %s: %s", entry.data.get("device_name"),
@@ -573,14 +639,20 @@ class ChannelManager:
         if any(key in self._importing for key in keys):
             return _json({"ok": True, "results": [{"status": 409, "error": "in_progress", "batch": b} for b, _ in items]})
         self._importing.update(keys)
+        self._idle.clear()
         try:
+            # Digests and validation of up to GROUP_MAX batches: CPU work, done in a worker thread.
+            prepared = await self._hass.async_add_executor_job(
+                prepare, items, device_id, self.importer.parse, InvalidPayload)
             # Filed under the registration that signed the request, never a device it names.
             results = await ingest_group(
                 self.receipts, lambda: self._receipt_store.async_save(self.receipts.to_dict()), self.importer,
-                device_id, items, time.time(), InvalidPayload,
+                device_id, items, time.time(), InvalidPayload, prepared,
             )
         finally:
             self._importing.difference_update(keys)
+            if not self._importing:
+                self._idle.set()
         statuses = [status for status, _ in results]
         if (refused := statuses.count(422)):
             _LOGGER.warning("Refused %d Ownwire history batches from %s for their content",
@@ -637,7 +709,13 @@ class ChannelManager:
         if not pending and not states and wait > 0:
             waker = asyncio.Event()
             self._wakers.setdefault(device_id, set()).add(waker)
-            stop = async_track_state_change_event(self._hass, watch, lambda _: waker.set()) if watch else None
+            @callback
+            def wake(_event: Any) -> None:
+                # A callback, so Home Assistant runs it on the event loop: asyncio.Event is not
+                # thread-safe, and a plain lambda would be run in a worker thread (fixed in 0.10.1).
+                waker.set()
+
+            stop = async_track_state_change_event(self._hass, watch, wake) if watch else None
             try:
                 async with asyncio.timeout(wait):
                     await waker.wait()

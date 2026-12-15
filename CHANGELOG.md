@@ -2,6 +2,18 @@
 
 Versions follow [semantic versioning](https://semver.org): a **major** version changes how the phone and Home Assistant talk to each other, so both need updating; a **minor** version adds features; a **patch** fixes bugs.
 
+## 0.10.1
+
+A security fix for Home Assistant 2026.12, and reliability fixes. No app update needed, and nothing you have stored changes. **Update if you run Home Assistant 2026.12 or later.**
+
+- **Security (Home Assistant 2026.12):** since 2026.12, an app that registers again with the same device ID updates the existing Mobile App registration in place instead of adding a new one. On 0.10.0 that let a registration copying an iPhone's device ID (another user on the same Home Assistant) take over that iPhone's Ownwire identity: read its notifications, press their buttons and write its history. Each iPhone is now bound to its registration *and* that registration's webhook, so a takeover must prove it is the same app installation. A copy cannot, and is refused; the genuine iPhone registering again keeps working.
+- A watched entity now wakes a waiting iPhone straight away. The wake-up ran in a worker thread, which asyncio does not allow, so it could be late or lost.
+- History imports wait for one another properly: checking an imported batch, and writing it again if the check fails, now hold the same lock as the import. A write the database had not run yet (during a backup or an upgrade, say) is now waited for before the next import reads the same hours.
+- Large history requests (up to 4 MB) are decoded and checked in a worker thread instead of on Home Assistant's event loop, which could pause Home Assistant for around a second on a Raspberry Pi.
+- Removing or reloading the integration waits for a history import in progress, so its receipt is kept.
+- The `lifebridge.notify` and `lifebridge.release_device` actions stay registered when the integration is reloaded; `release_device` is registered as an administrator action.
+- New tests run the integration inside a real Home Assistant with its real database.
+
 ## 0.10.0
 
 History for more Health data. Update the app as well to get this; an older app keeps working as before (channel protocol 8).

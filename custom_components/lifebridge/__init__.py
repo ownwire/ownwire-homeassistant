@@ -34,8 +34,10 @@ from homeassistant.components.recorder.statistics import (
 )
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import Event, EventOrigin, HomeAssistant
+from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers.typing import ConfigType
 
-from .channel import ChannelManager
+from .channel import ChannelManager, async_setup_services
 from .channel_logic import channel_id, signing_key
 from .const import DOMAIN, EVENT_STATISTICS, LIFEBRIDGE_APP_ID
 from .logic import (
@@ -57,6 +59,8 @@ _LOGGER = logging.getLogger(__name__)
 # scanning the whole series.
 _LOOKBACK = timedelta(days=45)
 _EPOCH = datetime(2014, 1, 1, tzinfo=UTC)
+# How long a history request waits for the recorder to run a bulk write before answering "not yet".
+_WRITE_TIMEOUT = 120
 
 
 def _neighbour(hass: HomeAssistant, sid: str, at: float, following: bool) -> tuple[float, float] | None:
@@ -160,6 +164,15 @@ def _bulk_write_task(metadata: dict[str, Any], stats: list[dict[str, Any]], done
     return BulkWrite()
 
 
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
+
+
+async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
+    """Register the integration's actions once, so they exist whether or not its entry is loaded (0.10.1)."""
+    async_setup_services(hass)
+    return True
+
+
 def _load_metrics() -> dict[str, dict[str, str]]:
     return json.loads((Path(__file__).parent / "metrics.json").read_text("utf-8"))
 
@@ -169,7 +182,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     metrics = await hass.async_add_executor_job(_load_metrics)
     channel = ChannelManager(hass)
     await channel.async_start()
-    hass.data[DOMAIN] = channel
+    entry.runtime_data = channel
     importer = StatisticsImporter(hass, metrics, channel)
     channel.importer = importer
     install_recorder_delay(hass)  # test-only; inert unless LIFEBRIDGE_FAULT=slow_recorder
@@ -188,8 +201,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    """Stop listening. Imported statistics are kept."""
-    channel: ChannelManager | None = hass.data.pop(DOMAIN, None)
+    """Stop listening, once any history request in progress has finished. Imported statistics are kept."""
+    channel: ChannelManager | None = getattr(entry, "runtime_data", None)
     if channel is not None:
         await channel.async_stop()
     return True
@@ -213,6 +226,7 @@ class StatisticsImporter:
         # it, so two overlapping imports would compute sums from stale data.
         self._lock = asyncio.Lock()
         self._fast: dict[int, bool] = {}  # batch -> its last write was the bulk one
+        self._queued: asyncio.Future[int] | None = None  # a bulk write that timed out but may still run
 
     async def async_handle_event(self, event: Event) -> None:
         """Handle one ``lifebridge_statistics`` event."""
@@ -254,6 +268,8 @@ class StatisticsImporter:
             await self.async_import(batch)
         except Exception:  # noqa: BLE001 - one bad batch must not stop the listener
             _LOGGER.exception("Could not import an Ownwire history batch")
+        finally:
+            self._fast.pop(id(batch), None)  # the old way has no read-back to clear it (0.10.1)
 
     def parse(self, data: dict[str, Any]) -> Batch:
         """Validate a batch (raises ``InvalidPayload``)."""
@@ -262,7 +278,22 @@ class StatisticsImporter:
     async def async_import(self, batch: Batch) -> None:
         """Write a validated batch; raises if the recorder could not."""
         async with self._lock:
+            await self._settle_queued_write()
             await self._async_import(batch)
+
+    async def _settle_queued_write(self) -> None:
+        """Wait for a bulk write that timed out but is still queued in the recorder (lock held).
+
+        Every import reads the series before writing it. Reading it while an
+        earlier write of the same hours is still waiting to run would compute
+        sums from rows that are about to change.
+        """
+        if self._queued is not None:
+            queued, self._queued = self._queued, None
+            try:
+                await queued
+            except Exception:  # noqa: BLE001 - it rolled back; this batch's own write decides what is stored
+                _LOGGER.debug("A queued Ownwire history write failed after it timed out", exc_info=True)
 
     def _unwrap_signed(self, event: Event, data: dict[str, Any]) -> tuple[ConfigEntry | None, dict[str, Any]]:
         """Version 2: ``body`` is the batch as JSON text, ``sig`` its HMAC with the channel key.
@@ -338,10 +369,15 @@ class StatisticsImporter:
             done: concurrent.futures.Future[int] = concurrent.futures.Future()
             try:
                 recorder.queue_task(_bulk_write_task(metadata, stats, done))
-                await asyncio.wait_for(asyncio.wrap_future(done), timeout=120)
+                result = asyncio.wrap_future(done)
+                await asyncio.wait_for(asyncio.shield(result), timeout=_WRITE_TIMEOUT)
                 return True
             except TimeoutError:
-                raise  # the job may still run: never write the same hours twice at once
+                # The job is still queued (a backup, a migration or a purge is holding the
+                # recorder) and will run later. Never write the same hours twice at once, and
+                # make the next import wait for it before reading the series (0.10.1).
+                self._queued = result
+                raise
             except Exception:  # noqa: BLE001 - rolled back; Home Assistant's own import is slower but sure
                 _LOGGER.warning("Fast Ownwire history write failed; using Home Assistant's import", exc_info=True)
         async_add_external_statistics(self._hass, metadata, stats)
@@ -374,12 +410,21 @@ class StatisticsImporter:
         return float(previous[-1].get("sum") or 0.0) if previous else 0.0
 
     async def async_verify(self, batch: Batch) -> bool:
-        """Read back what the recorder committed (see ``logic.read_back``). Logs counts only."""
+        """Read back what the recorder committed (see ``logic.read_back``). Logs counts only.
+
+        Holds the import lock: the read-back, and the import again after one
+        that does not match, must not interleave with another batch's import.
+        """
+        async with self._lock:
+            return await self._async_verify(batch)
+
+    async def _async_verify(self, batch: Batch) -> bool:
         recorder = get_instance(self._hass)
         matched, reads, problem = await read_back(lambda: self._check_once(batch), recorder.async_block_till_done)
         if not matched and self._fast.pop(id(batch), False):
             _LOGGER.warning("Ownwire %s history from the fast write did not read back (%s); "
                             "writing it again through Home Assistant's import", batch.metric, problem)
+            await self._settle_queued_write()
             await self._async_import(batch, fast=False)
             matched, reads, problem = await read_back(lambda: self._check_once(batch), recorder.async_block_till_done)
         self._fast.pop(id(batch), None)

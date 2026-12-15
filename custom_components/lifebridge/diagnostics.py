@@ -7,9 +7,7 @@ from typing import Any
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 
-from .const import DOMAIN
-
 
 async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry: ConfigEntry) -> dict[str, Any]:
-    channel = hass.data.get(DOMAIN)
+    channel = getattr(entry, "runtime_data", None)
     return channel.diagnostics() if channel is not None else {"running": False}

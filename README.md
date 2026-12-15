@@ -2,7 +2,7 @@
 
 > Ownwire is an independent project. It is not made, endorsed or supported by the Home Assistant project, the Open Home Foundation or Nabu Casa. "Home Assistant" is used only to say what this integration works with.
 
-**Version 0.10.0** · Home Assistant 2026.10 or later · works with the Ownwire app 1.0 and later.
+**Version 0.10.1** · Home Assistant 2026.10 or later · works with the Ownwire app 1.0 and later.
 
 Optional companion to the Ownwire iPhone app. The app sends sensors without it; this integration adds three things:
 

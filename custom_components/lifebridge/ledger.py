@@ -258,6 +258,24 @@ async def ingest(
     return 200, {**outcome, "batch": batch}
 
 
+def prepare(items: list[tuple[str, dict[str, Any]]], device_id: str, parse: Callable[[dict[str, Any]], Any],
+            invalid: type[Exception]) -> list[tuple[str, Any]]:
+    """Each batch's digest and parsed form (or its ``invalid`` error): the CPU-heavy part of a group.
+
+    Pure, so it can run in a worker thread: a 4 MB group takes about a
+    second of CPU on a Raspberry Pi, which must not block the event loop.
+    """
+    result: list[tuple[str, Any]] = []
+    for _batch, raw in items:
+        payload = {**raw, "device_id": device_id}
+        try:
+            parsed: Any = parse(payload)
+        except invalid as err:
+            parsed = err
+        result.append((digest(payload), parsed))
+    return result
+
+
 GROUP_MAX = 500  # batches in one "history_group" request (25 in protocol 6; 500 from 7)
 
 
@@ -269,8 +287,13 @@ async def ingest_group(
     items: list[tuple[str, dict[str, Any]]],
     now: float,
     invalid: type[Exception],
+    prepared: list[tuple[str, Any]] | None = None,
 ) -> list[tuple[int, dict[str, Any]]]:
     """``ingest`` for several batches in one request, with the same promises.
+
+    ``prepared`` is ``prepare(items, ...)`` worked out beforehand, off Home
+    Assistant's event loop: each batch's digest and its parsed form (or the
+    ``invalid`` error parsing raised).
 
     Every new batch is recorded pending, and that is saved, before any
     statistic is written; every receipt is saved before it is returned. The
@@ -285,7 +308,7 @@ async def ingest_group(
     refused: list[tuple[int, str, str]] = []
     for index, (batch, raw) in enumerate(items):
         payload = {**raw, "device_id": device_id}
-        sha = digest(payload)
+        sha = prepared[index][0] if prepared is not None else digest(payload)
         verdict, row = ledger.begin(device_id, batch, sha, now)
         if verdict == "conflict":
             results[index] = (409, {"error": "batch_conflict", "batch": batch})
@@ -295,7 +318,12 @@ async def ingest_group(
             results[index] = ((200 if row.get("ok") else 422), {**_public(row), "batch": batch, "repeat": True})
             continue
         try:
-            parsed = importer.parse(payload)
+            if prepared is None:
+                parsed = importer.parse(payload)
+            elif isinstance(prepared[index][1], invalid):
+                raise prepared[index][1]
+            else:
+                parsed = prepared[index][1]
         except invalid as err:
             outcome = {"ok": False, "error": "invalid_batch", "detail": str(err)[:120]}
             ledger.finish(device_id, batch, sha, outcome, now)

@@ -2,6 +2,14 @@
 
 Versions follow [semantic versioning](https://semver.org): a **major** version changes how the phone and Home Assistant talk to each other, so both need updating; a **minor** version adds features; a **patch** fixes bugs.
 
+## 0.11.0
+
+A security update for iPhones that reach Home Assistant at a plain `http://` address on the home network. Update the app to 1.0.6 as well; an older app keeps working as before (channel protocol 9).
+
+- **Security:** the iPhone's Mobile App webhook address is in the URL of every request. Ownwire registered without Mobile App's encryption, and Mobile App accepts commands to an unencrypted registration's address alone (running actions and reading states among them), so on a plain-HTTP address anyone able to watch the network traffic could use it. Ownwire's own channel key was also derived from that address. With app 1.0.6, the integration switches on Mobile App encryption for each iPhone the first time it checks in, without signing in again: Home Assistant then refuses any webhook call not sealed with the registration's secret, and Ownwire's channel is signed with a key made from that secret.
+- An encryption reply lost on the way is answered again with the same secret until the iPhone first uses it, so a dropped connection never leaves an iPhone locked out.
+- Not protected: someone already watching the network at the moment of signing in, or of the switch to encryption. Over Tailscale or HTTPS, traffic is encrypted anyway.
+
 ## 0.10.1
 
 A security fix for Home Assistant 2026.12, and reliability fixes. No app update needed, and nothing you have stored changes. **Update if you run Home Assistant 2026.12 or later.**

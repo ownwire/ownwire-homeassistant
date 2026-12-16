@@ -213,10 +213,10 @@ def test_still_refuses_metrics_with_no_history():
         logic.parse(payload(metric="health.last_workout", kind="sum", unit="min"), METRICS, NOW)
 
 
-def test_the_channel_advertises_protocol_8_so_the_app_sends_history_for_the_new_health_types():
+def test_the_channel_advertises_protocol_9_so_the_app_switches_on_encryption():
     source = (COMPONENT / "channel.py").read_text()
-    assert "PROTOCOL = 8" in source
-    assert json.loads((COMPONENT / "manifest.json").read_text())["version"] == "0.10.1"
+    assert "PROTOCOL = 9" in source
+    assert json.loads((COMPONENT / "manifest.json").read_text())["version"] == "0.11.0"
 
 
 @pytest.mark.parametrize("metric,kind,unit", [

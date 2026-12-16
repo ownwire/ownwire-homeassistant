@@ -2,7 +2,7 @@
 
 > Ownwire is an independent project. It is not made, endorsed or supported by the Home Assistant project, the Open Home Foundation or Nabu Casa. "Home Assistant" is used only to say what this integration works with.
 
-**Version 0.10.1** · Home Assistant 2026.10 or later · works with the Ownwire app 1.0 and later.
+**Version 0.11.0** · Home Assistant 2026.10 or later · works with the Ownwire app 1.0 and later.
 
 Optional companion to the Ownwire iPhone app. The app sends sensors without it; this integration adds three things:
 
@@ -87,6 +87,14 @@ Every batch is treated as untrusted input:
 Rejected batches are logged with the reason, never the contents. The event type is excluded from the recorder so payloads are not copied into the events table.
 
 Imports are idempotent: sending the same hours again changes nothing, and correcting an hour moves every later running total by the same amount so graphs never show a jump.
+
+### Encryption
+
+From 0.11.0 with the Ownwire app 1.0.6, the integration switches on Home Assistant's own Mobile App encryption for each iPhone, the first time that iPhone checks in. Nothing to do, and no need to sign in again.
+
+This matters when the iPhone reaches Home Assistant at a plain `http://` address on your home network. The iPhone's webhook address is in every request, so anyone who can watch that traffic could otherwise use it: Mobile App accepts commands to an unencrypted registration's address alone, including running actions. With encryption on, Home Assistant refuses anything not sealed with a secret that crossed the network once and never appears in an address, and Ownwire's own requests are signed with a key made from that secret.
+
+What it can't protect: someone already watching your network at the moment you sign in, or the moment encryption is switched on, could capture the secret, as they could capture the sign-in itself. Over Tailscale or HTTPS, traffic is encrypted anyway; that remains the recommendation.
 
 ## Updating
 

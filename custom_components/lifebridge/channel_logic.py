@@ -5,10 +5,13 @@ Nothing here imports Home Assistant, so it is tested on its own.
 The channel is how Home Assistant talks *to* the Ownwire app without a
 vendor cloud and without the app holding an access token:
 
-* The app and Home Assistant already share one secret, the Mobile App
-  webhook ID. Both sides derive a channel ID and a signing key from it with
-  SHA-256. The derivation is one-way, so someone who learns the channel ID
-  cannot recover the webhook ID (which is the more powerful secret).
+* The app and Home Assistant already share the Mobile App webhook ID. Both
+  sides derive the channel ID from it with SHA-256, one-way.
+* The signing key comes from Mobile App's encryption secret once encryption is
+  on (protocol 9, ``channel_key``). The webhook ID is in the URL of every
+  request, so on a plain-HTTP address anyone watching the network sees it; the
+  secret crosses the network once and is never in a URL. Registrations without
+  encryption (Ownwire 1.0.5 and earlier) still derive the key from the webhook ID.
 * Every request is signed with HMAC-SHA256 over a timestamp and the body.
 * Notifications wait in a per-device inbox until the app collects them, so
   nothing is lost while the phone is asleep or away.
@@ -25,6 +28,8 @@ import uuid
 
 CHANNEL_PREFIX = b"lifebridge-channel-v1:"
 KEY_PREFIX = b"lifebridge-key-v1:"
+KEY_V2_PREFIX = b"lifebridge-key-v2:"
+_SECRET = re.compile(r"^[0-9a-f]{64}$")
 
 MAX_SKEW = 300  # seconds a request's timestamp may differ from our clock
 # A history group may be this old (protocol 7): the phone hands it to iOS's
@@ -58,6 +63,22 @@ def channel_id(webhook_id: str) -> str:
 
 def signing_key(webhook_id: str) -> bytes:
     return hashlib.sha256(KEY_PREFIX + webhook_id.encode()).digest()
+
+
+def encryption_secret(registration: Any) -> str | None:
+    """Mobile App's encryption secret for this registration, if encryption is on and the secret is well formed."""
+    if not hasattr(registration, "get") or registration.get("supports_encryption") is not True:
+        return None
+    secret = registration.get("secret")
+    return secret if isinstance(secret, str) and _SECRET.match(secret) else None
+
+
+def channel_key(registration: Any) -> bytes:
+    """The channel's signing key for a Mobile App registration's data (the one rule, shared with the app)."""
+    secret = encryption_secret(registration)
+    if secret is not None:
+        return hashlib.sha256(KEY_V2_PREFIX + secret.encode()).digest()
+    return signing_key(registration["webhook_id"])
 
 
 _NONCE = re.compile(r"^[0-9a-f]{32,64}$")

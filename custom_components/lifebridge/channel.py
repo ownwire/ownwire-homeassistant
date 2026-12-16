@@ -20,6 +20,7 @@ from datetime import timedelta
 import json
 import logging
 import re
+import secrets
 import time
 from typing import Any
 
@@ -49,6 +50,8 @@ from .channel_logic import (
     match_phones,
     Notification,
     channel_id,
+    channel_key,
+    encryption_secret,
     home_proof,
     parse_notify,
     parse_watch,
@@ -73,7 +76,7 @@ _LOGGER = logging.getLogger(__name__)
 # 2: requests carry an installation proof and history batches are signed (see identity.py).
 # 4: history batches bound to their digest (409 batch_conflict), 503 busy / storage_unavailable
 #    with Retry-After, 409 stale after a clock rollback or a lost replay memory.
-PROTOCOL = 8  # 2: signed history and device binding; 3: history with receipts, durable replay memory; 5: sleep and workout history (0.7.0); 6: history in groups (0.8.0); 7: history groups signed up to six hours earlier, up to GROUP_MAX batches (0.9.0); 8: history for wrist temperature, daylight, sound, walking steadiness, AFib burden and State of Mind (0.10.0)
+PROTOCOL = 9  # 2: signed history and device binding; 3: history with receipts, durable replay memory; 5: sleep and workout history (0.7.0); 6: history in groups (0.8.0); 7: history groups signed up to six hours earlier, up to GROUP_MAX batches (0.9.0); 8: history for wrist temperature, daylight, sound, walking steadiness, AFib burden and State of Mind (0.10.0); 9: Mobile App encryption, channel key from its secret (0.11.0)
 MAX_BODY = 4 * 1024 * 1024  # a history group carries up to GROUP_MAX batches; the phone keeps each under 3.5 MB
 MAX_WAIT = 25
 _STOP_WAIT = 60  # seconds an unload waits for a history request in progress
@@ -83,6 +86,7 @@ BINDINGS_KEY = f"{DOMAIN}.devices"
 REPLAY_KEY = f"{DOMAIN}.replay"
 HISTORY_REPLAY_KEY = f"{DOMAIN}.replay_history"
 RECEIPTS_KEY = f"{DOMAIN}.receipts"
+ENCRYPTING_KEY = f"{DOMAIN}.encrypting"
 # Requests that only read. A replay of one changes nothing, so their
 # signatures may be written to disk a moment later; every other request's
 # signature is on disk before it has any effect.
@@ -176,6 +180,10 @@ class ChannelManager:
         self._history_replay_store: Store[dict[str, Any]] = Store(hass, 1, HISTORY_REPLAY_KEY)
         self.receipts = HistoryLedger()
         self._receipt_store: Store[dict[str, Any]] = Store(hass, 1, RECEIPTS_KEY)
+        # Registrations whose encryption this integration switched on and whose
+        # phone has not yet signed with the new key: a lost reply may be asked for again.
+        self._encrypting: set[str] = set()
+        self._encrypting_store: Store[dict[str, Any]] = Store(hass, 1, ENCRYPTING_KEY)
         self._importing: set[str] = set()
         self._idle = asyncio.Event()  # set while no history request is in progress
         self._idle.set()
@@ -214,6 +222,8 @@ class ChannelManager:
             _LOGGER.warning("Ownwire's history replay memory was damaged; history signed before now is refused "
                             "for the next %d seconds, then phones carry on by themselves", MAX_SKEW)
         self.receipts = HistoryLedger.from_dict(await self._receipt_store.async_load(), time.time())
+        stored_encrypting = await self._encrypting_store.async_load() or {}
+        self._encrypting = {item for item in stored_encrypting.get("pending", []) if isinstance(item, str)}
         self._sync_channels()
         # Expiry is otherwise only noticed when a phone asks; sweep so that
         # automations hear about an undelivered notification in good time.
@@ -479,6 +489,36 @@ class ChannelManager:
             "notification_id": notification.id, "tag": notification.tag, "status": status,
         })
 
+    # --- Mobile App encryption (protocol 9) ---
+
+    async def _save_encrypting(self) -> None:
+        await self._encrypting_store.async_save({"pending": sorted(self._encrypting)})
+
+    async def _encrypt(self, entry: ConfigEntry) -> web.Response:
+        """Switch on Mobile App encryption for this phone's registration and give the phone its secret.
+
+        What Mobile App's own ``enable_encryption`` command does, through the
+        signed channel, so that a lost reply can be asked for again (until the
+        phone first signs with the secret's key) instead of leaving a phone whose
+        webhook now refuses it. Home Assistant then refuses unencrypted webhook
+        calls for this registration, so its webhook ID alone is no longer enough.
+        """
+        registration = _registration(entry)
+        secret = encryption_secret(entry.data)
+        if secret is not None and registration in self._encrypting:
+            return _json({"secret": secret})
+        if entry.data.get("supports_encryption"):
+            return _json({"error": "already_encrypted"}, 409)
+        secret = secrets.token_hex(32)
+        # Remembered before Home Assistant is told, so a reply lost at any point can be repeated.
+        self._encrypting.add(registration)
+        await self._save_encrypting()
+        self._hass.config_entries.async_update_entry(entry, data={
+            **entry.data, "supports_encryption": True, "secret": secret, "no_legacy_encryption": True,
+        })
+        _LOGGER.info("Switched on Mobile App encryption for %s", entry.data.get("device_name"))
+        return _json({"secret": secret})
+
     # --- the signed webhook ---
 
     async def _async_handle(self, hass: HomeAssistant, channel: str, request: web.Request) -> web.Response:
@@ -490,11 +530,16 @@ class ChannelManager:
         body = await request.read()
         if len(body) > MAX_BODY:
             return _json({"error": "too_large"}, 413)
-        problem = verify(
-            signing_key(entry.data["webhook_id"]),
-            request.headers.get("X-LifeBridge-Timestamp"), body,
-            request.headers.get("X-LifeBridge-Signature"), time.time(), window=HISTORY_SKEW,
-        )
+        stamp, signature = request.headers.get("X-LifeBridge-Timestamp"), request.headers.get("X-LifeBridge-Signature")
+        problem = verify(channel_key(entry.data), stamp, body, signature, time.time(), window=HISTORY_SKEW)
+        # Signed with the webhook's key although encryption is on: only a phone repeating an
+        # encrypt request whose reply it lost, and only until it first signs with the new key.
+        old_key = False
+        if problem == "bad_signature" and _registration(entry) in self._encrypting:
+            old_key = verify(signing_key(entry.data["webhook_id"]), stamp, body, signature,
+                             time.time(), window=HISTORY_SKEW) is None
+            if old_key:
+                problem = None
         if problem:
             # "clock" tells a genuine app why it is being refused; it is only
             # reported once the signature itself has been checked.
@@ -505,6 +550,8 @@ class ChannelManager:
             if not isinstance(data, dict):
                 raise InvalidRequest("not_an_object")
             kind = data.get("type")
+            if old_key and kind != "encrypt":
+                return _json({"error": "bad_signature"}, 401)
             now = time.time()
             if not age_allowed(kind, float(request.headers["X-LifeBridge-Timestamp"]), now):
                 return _json({"error": "clock"}, 401)  # signature already checked
@@ -531,6 +578,12 @@ class ChannelManager:
                 self._replay_store.async_delay_save(self._replay.to_dict, 2)
             if kind not in ("hello", "entities") and (refusal := self.authorise(entry, data.get("install"))):
                 return _json({"error": refusal}, 403)
+            if not old_key and _registration(entry) in self._encrypting and encryption_secret(entry.data):
+                # The phone signed with the secret's key, so it has the secret: never hand it out again.
+                self._encrypting.discard(_registration(entry))
+                await self._save_encrypting()
+            if kind == "encrypt":
+                return await self._encrypt(entry)
             if kind == "poll":
                 return await self._poll(entry, data)
             if kind == "ack":
@@ -544,7 +597,7 @@ class ChannelManager:
             if kind == "entities":
                 return self._entities(data)
             if kind == "hello":
-                return _json({"proof": home_proof(signing_key(entry.data["webhook_id"]), data.get("nonce"))})
+                return _json({"proof": home_proof(channel_key(entry.data), data.get("nonce"))})
             if kind == "test":
                 device_id = entry.data["device_id"]
                 notification = test_notification(time.time())

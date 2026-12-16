@@ -38,7 +38,7 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.typing import ConfigType
 
 from .channel import ChannelManager, async_setup_services
-from .channel_logic import channel_id, signing_key
+from .channel_logic import channel_id, channel_key
 from .const import DOMAIN, EVENT_STATISTICS, LIFEBRIDGE_APP_ID
 from .logic import (
     HOUR,
@@ -312,7 +312,7 @@ class StatisticsImporter:
                 continue
             if not hmac.compare_digest(channel_id(hook), channel):
                 continue
-            expected = hmac.new(signing_key(hook), body.encode(), "sha256").hexdigest()
+            expected = hmac.new(channel_key(entry.data), body.encode(), "sha256").hexdigest()
             if entry.data.get("user_id") != event.context.user_id or not hmac.compare_digest(expected, sig):
                 return None, {}
             try:

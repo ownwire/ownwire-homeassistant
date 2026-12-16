@@ -1,5 +1,6 @@
 """Tests for the channel's pure logic: signing, validation, inbox rules."""
 
+import hashlib
 import importlib.util
 from pathlib import Path
 import sys
@@ -315,3 +316,22 @@ def test_history_groups_may_have_been_signed_up_to_six_hours_ago():
 def test_history_groups_signed_in_the_future_get_no_extra_room():
     assert not logic.age_allowed("history_group", NOW + 301, NOW)
     assert logic.age_allowed("history_group", NOW + 299, NOW)
+
+
+def test_the_channel_key_comes_from_mobile_apps_secret_once_encryption_is_on():
+    """Protocol 9: the webhook ID is in every plain-HTTP request's URL; the secret never is."""
+    secret = "ab" * 32
+    plain = {"webhook_id": HOOK, "supports_encryption": False, "secret": None}
+    assert logic.channel_key(plain) == logic.signing_key(HOOK)
+    assert logic.channel_key({"webhook_id": HOOK}) == logic.signing_key(HOOK)
+    encrypted = {"webhook_id": HOOK, "supports_encryption": True, "secret": secret}
+    assert logic.channel_key(encrypted) == hashlib.sha256(b"lifebridge-key-v2:" + secret.encode()).digest()
+    assert logic.channel_key(encrypted) != logic.signing_key(HOOK)
+    # Encryption claimed with no usable secret is not trusted to mean anything: the old key.
+    assert logic.channel_key({"webhook_id": HOOK, "supports_encryption": True, "secret": None}) == logic.signing_key(HOOK)
+
+
+def test_known_v2_vector_shared_with_the_app():
+    # The Swift client has the same vector; if either side changes, both tests fail.
+    key = logic.channel_key({"webhook_id": "webhook-123", "supports_encryption": True, "secret": "00" * 32})
+    assert logic.sign(key, "1800000000", b'{"type":"poll"}') == "47850d7980b35315dc9ed4b001c3873920946d2933394fa1908c92eef4de6a2d"

@@ -94,7 +94,9 @@ From 0.11.0 with the Ownwire app 1.0.6, the integration switches on Home Assista
 
 This matters when the iPhone reaches Home Assistant at a plain `http://` address on your home network. The iPhone's webhook address is in every request, so anyone who can watch that traffic could otherwise use it: Mobile App accepts commands to an unencrypted registration's address alone, including running actions. With encryption on, Home Assistant refuses anything not sealed with a secret that crossed the network once and never appears in an address, and Ownwire's own requests are signed with a key made from that secret.
 
-What it can't protect: someone already watching your network at the moment you sign in, or the moment encryption is switched on, could capture the secret, as they could capture the sign-in itself. Over Tailscale or HTTPS, traffic is encrypted anyway; that remains the recommendation.
+What it can't protect: someone already watching your network at the moment you sign in, or the moment encryption is switched on, could capture the secret, as they could capture the sign-in itself. History imports and notifications travel through Ownwire's own channel: on a plain `http://` address they are signed, so they can't be faked, but they are not encrypted, so someone watching could read them. Over Tailscale or HTTPS, traffic is encrypted anyway; that remains the recommendation.
+
+**Once encryption is on, don't go back below 0.11.0.** An older integration can't check that iPhone's signature, so history imports and notifications stop (sensors keep updating, because Home Assistant itself handles their encryption). History waits on the iPhone and notifications wait in Home Assistant, and both go through once you update to 0.11.0 or later again.
 
 ## Updating
 
